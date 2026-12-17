@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { beforeEach, vi } from "vitest";
-import { Effect, Layer, Stdio } from "effect";
+import { Effect, Layer, Sink, Stdio } from "effect";
 import { TestClock } from "effect/testing";
 
 import { mockTty } from "../../tests/helpers/mocks.ts";
@@ -110,4 +110,33 @@ describe("quietProgressTextOutputLayer", () => {
       expect(mockClack.log.info).toHaveBeenCalledWith("hello", expect.anything());
     }).pipe(Effect.provide(layer)),
   );
+
+  it.effect("writes warnings to stderr so stdout carries only the machine payload", () => {
+    const stdout: Array<string> = [];
+    const stderr: Array<string> = [];
+    const decoder = new TextDecoder();
+    const record = (into: Array<string>) =>
+      Sink.forEach((chunk: string | Uint8Array) =>
+        Effect.sync(() => {
+          into.push(typeof chunk === "string" ? chunk : decoder.decode(chunk));
+        }),
+      );
+    const capturing = quietProgressTextOutputLayer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          mockTty({ stdoutIsTty: true }),
+          Stdio.layerTest({ stdout: () => record(stdout), stderr: () => record(stderr) }),
+        ),
+      ),
+    );
+    return Effect.gen(function* () {
+      const out = yield* Output;
+      yield* out.warn("Connected to 127.0.0.1 without TLS");
+      yield* out.raw('{"rows":[]}\n');
+
+      expect(stdout.join("")).toBe('{"rows":[]}\n');
+      expect(stderr.join("")).toBe("Connected to 127.0.0.1 without TLS\n");
+      expect(mockClack.log.warn).not.toHaveBeenCalled();
+    }).pipe(Effect.provide(capturing));
+  });
 });
